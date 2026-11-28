@@ -9805,6 +9805,45 @@ async def bad_payers(limit: int = 20, user=Depends(get_current_user)):
     result.sort(key=lambda x: -x["score"])
     return result[:limit]
 
+@api_router.get("/payments/aged-balance")
+async def aged_balance(format: str = "json", user=Depends(get_current_user)):
+    """Balance âgée : encours restant dû par client et par tranche de retard.
+
+    Le retard se mesure depuis l'échéance (date de commande + délai du client),
+    pas depuis la date de commande. `format=csv` renvoie un fichier CSV.
+    """
+    if user["role"] != "manager":
+        raise HTTPException(403, "Manager only")
+    from analytics.aged_balance import compute_aged_balance, to_csv_rows
+    s = await get_org_settings()
+    default_terms = s.get("default_payment_terms_days", 30)
+    orders = await db.orders.find(
+        {"status": {"$ne": "annule"}, "payment_status": {"$nin": ["paid", "refunded"]}},
+        {"_id": 0, "client_id": 1, "client_name": 1, "total": 1, "paid_amount": 1,
+         "payment_status": 1, "status": 1, "created_at": 1},
+    ).to_list(50000)
+    client_ids = list({o.get("client_id") for o in orders if o.get("client_id")})
+    clients = {}
+    if client_ids:
+        proj = {"_id": 0, "id": 1, "name": 1, "payment_terms_days": 1}
+        for c in await db.clients.find({"id": {"$in": client_ids}}, proj).to_list(len(client_ids)):
+            clients[c["id"]] = c
+        # Les établissements priment sur l'ancienne collection clients.
+        for e in await db.establishments.find({"id": {"$in": client_ids}}, proj).to_list(len(client_ids)):
+            clients[e["id"]] = e
+    balance = compute_aged_balance(orders, clients, default_terms, datetime.now(timezone.utc).date())
+    if format == "csv":
+        import csv
+        import io
+        buf = io.StringIO()
+        csv.writer(buf, delimiter=";").writerows(to_csv_rows(balance))
+        return Response(
+            content="﻿" + buf.getvalue(),
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="balance-agee-{balance["as_of"]}.csv"'},
+        )
+    return balance
+
 @api_router.get("/payments/dso")
 async def dso_evolution(months: int = 12, user=Depends(get_current_user)):
     if user["role"] != "manager":
