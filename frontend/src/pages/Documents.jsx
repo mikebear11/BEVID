@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useState, useCallback } from "react";
 import { api, API } from "@/lib/api";
 import { toast } from "sonner";
-import { FileText, Plus, Send, Download, Filter, ArrowRight, Loader2 } from "lucide-react";
+import { FileText, Plus, Send, Download, Filter, ArrowRight, Loader2, MoreHorizontal } from "lucide-react";
+import DocumentExtras, { TrackingBadge } from "@/components/documents/DocumentExtras";
 import { usePageMeta } from "@/lib/pageMeta";
 import { t } from "@/lib/i18n";
 import { uid, stripKeys } from "@/lib/uid";
@@ -39,6 +40,7 @@ export default function Documents() {
   const [creating, setCreating] = useState(false);
   const [showCreate, setShowCreate] = useState(false);
   const [emitting, setEmitting] = useState(null);
+  const [extrasId, setExtrasId] = useState(null);
   const [legalDocs, setLegalDocs] = useState([]);
 
   const load = useCallback(async () => {
@@ -167,6 +169,12 @@ export default function Documents() {
                       <Download size={12} aria-hidden="true" /> PDF
                     </button>
                   )}
+                  <TrackingBadge doc={d} />
+                  <button onClick={() => setExtrasId(d.id)}
+                    className="text-xs bg-stone-100 text-stone-700 px-3 py-1.5 rounded-full min-h-[36px] inline-flex items-center gap-1"
+                    aria-label="Envoi, échéancier et promotions" data-testid={`more-doc-${d.id}`}>
+                    <MoreHorizontal size={12} aria-hidden="true" /> Plus
+                  </button>
                 </td>
               </tr>
             ))}
@@ -174,6 +182,9 @@ export default function Documents() {
         </table>
       </div>
 
+      {extrasId && docs.find(x => x.id === extrasId) && (
+        <DocumentExtras doc={docs.find(x => x.id === extrasId)} onClose={() => setExtrasId(null)} onChanged={load} />
+      )}
       {showCreate && <CreateDocumentModal types={types} legalDocs={legalDocs} onClose={() => setShowCreate(false)} onCreated={() => { setShowCreate(false); load(); }} />}
     </div>
   );

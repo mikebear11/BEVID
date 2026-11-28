@@ -2317,7 +2317,8 @@ async def list_documents(
     if status: q["status"] = status
     if user["role"] != "manager":
         q["owner_id"] = user["id"]
-    docs = await db.business_documents.find(q, {"_id": 0}).sort("created_at", -1).to_list(min(limit, 500))
+    # Le journal de consultations peut être long : on ne le renvoie pas dans la liste.
+    docs = await db.business_documents.find(q, {"_id": 0, "view_events": 0}).sort("created_at", -1).to_list(min(limit, 500))
     return docs
 
 

@@ -145,3 +145,13 @@ def test_emit_uses_last_installment_as_due_date(make_client, run, monkeypatch):
     r = c.post(f"/api/documents/{draft['id']}/emit")
     assert r.status_code == 200, r.text
     assert r.json()["due_date"] == "2027-02-10"
+
+
+def test_document_list_omits_view_log(make_client, run):
+    c = make_client("manager")
+    _make_doc(run, c.user["org_id"], c.user["id"], id="d-list",
+              view_events=[{"at": "x", "kind": "view"}] * 50, view_count=50)
+    r = c.get("/api/documents")
+    assert r.status_code == 200, r.text
+    row = next(d for d in r.json() if d["id"] == "d-list")
+    assert "view_events" not in row and row["view_count"] == 50

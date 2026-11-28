@@ -6,6 +6,7 @@ import { TrendingDown, TrendingUp, AlertTriangle, RefreshCw, Bell } from "lucide
 import { LineChart, Line, XAxis, YAxis, Tooltip, CartesianGrid, ResponsiveContainer } from "recharts";
 import PuceEtat from "@/components/system/PuceEtat";
 import AgedBalance from "@/components/AgedBalance";
+import InstallmentsDue from "@/components/InstallmentsDue";
 import { t } from "@/lib/i18n";
 import { usePageMeta } from "@/lib/pageMeta";
 
@@ -132,6 +133,8 @@ export default function Paiements() {
       </div>
 
       <AgedBalance />
+
+      <InstallmentsDue />
 
       <div className="bg-white rounded-2xl border border-stone-200 overflow-hidden">
         <div className="p-5 border-b border-stone-100">
