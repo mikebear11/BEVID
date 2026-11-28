@@ -2422,6 +2422,9 @@ async def emit_document(did: str, user=Depends(get_current_user)):
                     {"id": did, "doc_type": doc["doc_type"], "number": allocated["number"]})
 
     fresh = await db.business_documents.find_one({"id": did}, {"_id": 0})
+    _fire_event(user.get("org_id"), "document.emitted",
+                {k: fresh.get(k) for k in ("id", "doc_type", "number", "client_id", "total_ht", "total_ttc",
+                                           "emitted_at", "due_date")})
 
     # Étape 6 — Push Pennylane pour les factures et avoirs
     if fresh["doc_type"] in ("facture", "avoir"):
@@ -4379,6 +4382,7 @@ async def create_order(data: dict, user=Depends(get_current_user)):
     # trace conflit pour le manager (server-wins, mais visible)
     for c in conflicts:
         await log_conflict("order", o.id, c["detail"], {"client_id": o.client_id, "client_name": o.client_name, "total": total, "reason_type": c["type"]})
+    _fire_event(user.get("org_id"), "order.created", {k: v for k, v in doc.items() if k != "_id"})
     return {k: v for k, v in doc.items() if k != "_id"}
 
 @api_router.put("/orders/{oid}")
@@ -7304,6 +7308,8 @@ async def create_establishment(data: dict, user=Depends(get_current_user)):
     doc = e.model_dump()
     doc["credit_status"] = credit_color(doc)
     await db.establishments.insert_one(doc.copy())
+    _fire_event(user.get("org_id"), "establishment.created",
+                {k: doc.get(k) for k in ("id", "name", "type", "siret", "city", "postal_code", "created_at")})
     return doc
 
 
@@ -10673,6 +10679,8 @@ async def _apply_lettrage(tx_id: str, order_ids: list[str], amount_applied: floa
             await db.orders.update_one({"id": oid}, {"$set": {
                 "payment_status": "paid", "paid_at": now, "paid_via": "bank_reconciliation",
             }})
+            _fire_event(order.get("org_id"), "payment.received",
+                        {"order_id": oid, "amount": order.get("total"), "via": "bank_reconciliation", "paid_at": now})
         else:
             await db.orders.update_one({"id": oid}, {"$set": {
                 "payment_status": "partial", "paid_amount": round(new_applied, 2),
@@ -14503,6 +14511,7 @@ async def delete_my_account(data: dict, user=Depends(get_current_user)):
 
 # === Suite commerciale (inspirée des fonctions publiques de Sellsy) ===
 # Modules dans routes/, dépendances injectées : aucun import de server.py.
+import asyncio
 from types import SimpleNamespace as _NS
 from routes.documents_plus import build_router as _build_documents_plus_router
 
@@ -14537,6 +14546,48 @@ from routes.campaigns import build_router as _build_campaigns_router
 _SUITE_DEPS.signing_secret = lambda: JWT_SECRET
 _campaigns_router = _build_campaigns_router(_SUITE_DEPS)
 api_router.include_router(_campaigns_router)
+
+from routes.public_api import build_router as _build_public_api_router
+_public_api_router = _build_public_api_router(_SUITE_DEPS)
+api_router.include_router(_public_api_router)
+
+
+def _fire_event(org_id: Optional[str], event: str, data: dict) -> None:
+    """Publie un événement webhook sans jamais bloquer ni faire échouer l'appelant."""
+    if not org_id:
+        return
+    try:
+        asyncio.get_running_loop().create_task(_public_api_router.emit_event(org_id, event, data))
+    except RuntimeError:
+        pass
+
+
+_SUITE_DEPS.fire_event = _fire_event
+
+
+@app.on_event("startup")
+async def _suite_indexes():
+    """Index des collections de la suite commerciale (idempotent)."""
+    specs = [
+        ("business_documents", [("share_token", 1)], {"sparse": True}),
+        ("business_documents", [("org_id", 1), ("payment_schedule.due_date", 1)], {}),
+        ("orders", [("org_id", 1), ("payment_status", 1), ("created_at", 1)], {}),
+        ("recurring_invoices", [("active", 1), ("next_run_date", 1)], {}),
+        ("custom_field_defs", [("org_id", 1), ("entity", 1), ("key", 1)], {"unique": True}),
+        ("promotions", [("org_id", 1), ("active", 1)], {}),
+        ("campaigns", [("status", 1), ("scheduled_at", 1)], {}),
+        ("campaign_messages", [("campaign_id", 1), ("establishment_id", 1)], {"unique": True}),
+        ("campaign_messages", [("id", 1)], {}),
+        ("api_keys", [("hash", 1)], {"unique": True}),
+        ("webhook_endpoints", [("org_id", 1), ("active", 1), ("events", 1)], {}),
+        ("webhook_deliveries", [("webhook_id", 1), ("created_at", -1)], {}),
+        ("establishments", [("org_id", 1), ("marketing.email_opt_in", 1)], {"sparse": True}),
+    ]
+    for coll, keys, opts in specs:
+        try:
+            await db_raw[coll].create_index(keys, **opts)
+        except Exception as e:  # noqa: BLE001 — un index existant différent ne bloque pas le démarrage
+            logger.warning("[suite] index %s %s : %s", coll, keys, e)
 
 
 # N6 — Sentry côté serveur : activé uniquement si SENTRY_DSN est défini, jamais de PII

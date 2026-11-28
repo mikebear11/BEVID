@@ -235,6 +235,10 @@ def build_router(deps: SimpleNamespace) -> APIRouter:
         if res.matched_count == 0:
             await db_raw.business_documents.update_one({"id": doc["id"]}, upd)
             return
+        if kind == "view" and getattr(deps, "fire_event", None):
+            deps.fire_event(doc.get("org_id"), "document.viewed",
+                            {"id": doc["id"], "number": doc.get("number"), "doc_type": doc.get("doc_type"),
+                             "client_id": doc.get("client_id"), "viewed_at": now})
         # Première occurrence : prévenir l'auteur.
         if doc.get("owner_id") and kind in ("view", "email_open"):
             label = doc.get("number") or doc.get("doc_type")
