@@ -14533,6 +14533,11 @@ from routes.pricing_rules import build_router as _build_pricing_router
 _SUITE_DEPS.compute_totals = _compute_totals
 api_router.include_router(_build_pricing_router(_SUITE_DEPS))
 
+from routes.campaigns import build_router as _build_campaigns_router
+_SUITE_DEPS.signing_secret = lambda: JWT_SECRET
+_campaigns_router = _build_campaigns_router(_SUITE_DEPS)
+api_router.include_router(_campaigns_router)
+
 
 # N6 — Sentry côté serveur : activé uniquement si SENTRY_DSN est défini, jamais de PII
 if os.environ.get("SENTRY_DSN"):
