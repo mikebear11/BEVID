@@ -14526,6 +14526,13 @@ _SUITE_DEPS.cron_secret = lambda: WEBHOOK_CRON_SECRET
 _recurring_router = _build_recurring_router(_SUITE_DEPS)
 api_router.include_router(_recurring_router)
 
+from routes.custom_fields import build_router as _build_custom_fields_router
+api_router.include_router(_build_custom_fields_router(_SUITE_DEPS))
+
+from routes.pricing_rules import build_router as _build_pricing_router
+_SUITE_DEPS.compute_totals = _compute_totals
+api_router.include_router(_build_pricing_router(_SUITE_DEPS))
+
 
 # N6 — Sentry côté serveur : activé uniquement si SENTRY_DSN est défini, jamais de PII
 if os.environ.get("SENTRY_DSN"):
