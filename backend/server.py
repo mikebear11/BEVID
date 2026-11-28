@@ -8,7 +8,7 @@ import os, logging, uuid, jwt, bcrypt, io, csv, base64, asyncio
 from pathlib import Path
 from pydantic import BaseModel, Field, EmailStr, ConfigDict
 from typing import List, Optional, Literal, Dict
-from datetime import datetime, timezone, timedelta
+from datetime import date, datetime, timezone, timedelta
 import hashlib, secrets
 from emergentintegrations.llm.chat import LlmChat, UserMessage
 import httpx, stripe, re, ipaddress
@@ -2069,6 +2069,7 @@ class BusinessDocumentLine(BaseModel):
     discount_pct: float = 0.0
     tva_rate: float = 20.0
     is_deposit: bool = False                    # consigne (fût) — ligne séparée
+    is_service: bool = False                    # prestation (location, maintenance) — sans lot
 
     @property
     def line_total_ht(self) -> float:
@@ -2188,7 +2189,7 @@ def _validate_document_before_emit(doc: dict, legal: dict) -> list[str]:
 
     if doc_type in ("bon_livraison", "facture"):
         for i, line in enumerate(lines, start=1):
-            if not line.get("is_deposit") and not (line.get("lot_number") or "").strip():
+            if not line.get("is_deposit") and not line.get("is_service") and not (line.get("lot_number") or "").strip():
                 problems.append(f"Ligne {i} : numéro de lot obligatoire (règlement CE 178/2002)")
 
     if doc_type == "bon_livraison":
@@ -2399,6 +2400,10 @@ async def emit_document(did: str, user=Depends(get_current_user)):
     if doc["doc_type"] in ("facture", "proforma", "avoir"):
         terms = legal.get("default_payment_terms_days") or 30
         due_date = (datetime.now(timezone.utc) + timedelta(days=terms)).date().isoformat()
+        # Échéancier : l'échéance du document est celle de la dernière échéance.
+        schedule = doc.get("payment_schedule") or []
+        if schedule:
+            due_date = max(str(i.get("due_date"))[:10] for i in schedule)
 
     updates = {
         "number": allocated["number"],
@@ -2442,14 +2447,9 @@ async def emit_document(did: str, user=Depends(get_current_user)):
     return fresh
 
 
-@api_router.get("/documents/{did}/pdf")
-async def render_document_pdf(did: str, user=Depends(get_current_user)):
-    """Génère le PDF du document (brouillon ou émis)."""
-    doc = await db.business_documents.find_one({"id": did}, {"_id": 0})
-    if not doc:
-        raise HTTPException(404, "Document introuvable")
-    legal = await _get_org_legal(user["org_id"])
-
+def _render_document_pdf_bytes(doc: dict, legal: dict) -> bytes:
+    """Rendu PDF d'un document (WeasyPrint). Partagé par la route authentifiée
+    et le lien public de consultation."""
     from jinja2 import Template
     from document_pdf_template import DOCUMENT_HTML
     view = _doc_view(doc, legal)
@@ -2459,6 +2459,15 @@ async def render_document_pdf(did: str, user=Depends(get_current_user)):
     view.setdefault("total_ttc", 0.0)
     view.setdefault("tva_breakdown", [])
     view.setdefault("lines", [])
+    schedule = []
+    for inst in doc.get("payment_schedule") or []:
+        i = dict(inst)
+        try:
+            i["due_date_display"] = date.fromisoformat(str(i.get("due_date"))[:10]).strftime("%d/%m/%Y")
+        except Exception:
+            i["due_date_display"] = i.get("due_date")
+        schedule.append(i)
+    view["payment_schedule"] = schedule
 
     tpl = Template(DOCUMENT_HTML)
     html = tpl.render(
@@ -2467,9 +2476,19 @@ async def render_document_pdf(did: str, user=Depends(get_current_user)):
         recipient=doc.get("client_snapshot") or {},
         delivery_address=doc.get("delivery_address") or "",
     )
+    from weasyprint import HTML
+    return HTML(string=html).write_pdf()
+
+
+@api_router.get("/documents/{did}/pdf")
+async def render_document_pdf(did: str, user=Depends(get_current_user)):
+    """Génère le PDF du document (brouillon ou émis)."""
+    doc = await db.business_documents.find_one({"id": did}, {"_id": 0})
+    if not doc:
+        raise HTTPException(404, "Document introuvable")
+    legal = await _get_org_legal(user["org_id"])
     try:
-        from weasyprint import HTML
-        pdf_bytes = HTML(string=html).write_pdf()
+        pdf_bytes = _render_document_pdf_bytes(doc, legal)
     except Exception as e:
         logger.exception("WeasyPrint render failed")
         raise HTTPException(500, f"Rendu PDF impossible : {e}")
@@ -14480,6 +14499,32 @@ async def delete_my_account(data: dict, user=Depends(get_current_user)):
                                                               "password": hash_password(secrets.token_urlsafe(24)), "deleted_at": now_iso()}})
     await audit_log(user["id"], "account_deleted", {"org_id": org_id})
     return {"ok": True}
+
+
+# === Suite commerciale (inspirée des fonctions publiques de Sellsy) ===
+# Modules dans routes/, dépendances injectées : aucun import de server.py.
+from types import SimpleNamespace as _NS
+from routes.documents_plus import build_router as _build_documents_plus_router
+
+_SUITE_DEPS = _NS(
+    db=db, db_raw=db_raw, get_current_user=get_current_user, now_iso=now_iso,
+    audit_log=audit_log, send_email=send_email, send_sms=send_sms,
+    queue_notification=_queue_notification, render_pdf=_render_document_pdf_bytes,
+    get_org_legal=_get_org_legal, set_current_org=set_current_org,
+    frontend_url=lambda: os.environ.get("FRONTEND_URL", "").rstrip("/"),
+    client_ip=_client_ip, rl_check=_rl_check, rl_record=_rl_record,
+)
+_documents_plus_router = _build_documents_plus_router(_SUITE_DEPS)
+api_router.include_router(_documents_plus_router)
+
+from routes.recurring import build_router as _build_recurring_router
+_SUITE_DEPS.create_document = create_document
+_SUITE_DEPS.document_create_model = BusinessDocumentCreate
+_SUITE_DEPS.emit_document = emit_document
+_SUITE_DEPS.send_document_email = _documents_plus_router.send_document_email
+_SUITE_DEPS.cron_secret = lambda: WEBHOOK_CRON_SECRET
+_recurring_router = _build_recurring_router(_SUITE_DEPS)
+api_router.include_router(_recurring_router)
 
 
 # N6 — Sentry côté serveur : activé uniquement si SENTRY_DSN est défini, jamais de PII

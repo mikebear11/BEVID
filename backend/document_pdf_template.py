@@ -278,7 +278,10 @@ DOCUMENT_HTML = r"""
 {% if doc.doc_type in ("facture", "proforma", "avoir") %}
 <div class="payment">
   <strong>Modalités de règlement</strong><br>
-  {% if doc.due_date_display %}Échéance : <strong>{{ doc.due_date_display }}</strong>{% endif %}
+  {% if doc.payment_schedule %}
+  Échéancier :<br>
+  {% for inst in doc.payment_schedule %}&nbsp;&nbsp;{{ loop.index }}. {{ inst.due_date_display or inst.due_date }} : <strong>{{ "%.2f"|format(inst.amount) }} €</strong>{% if inst.paid_at %} (réglé){% endif %}<br>{% endfor %}
+  {% elif doc.due_date_display %}Échéance : <strong>{{ doc.due_date_display }}</strong>{% endif %}
   {% if legal.default_payment_terms_days %} · Délai contractuel : {{ legal.default_payment_terms_days }} jours{% endif %}<br>
   {% if legal.iban %}IBAN : {{ legal.iban }}{% if legal.bic %} · BIC : {{ legal.bic }}{% endif %}
        {% if legal.bank_name %} · {{ legal.bank_name }}{% endif %}<br>{% endif %}
