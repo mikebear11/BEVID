@@ -5,8 +5,9 @@ import { toast } from "sonner";
 const fmt = (s) => (s ? String(s).slice(0, 10) : null);
 
 /** Accord du client pour recevoir des campagnes (e-mail, SMS), avec la date et l'origine. */
-export default function MarketingConsent({ establishmentId, marketing }) {
+export default function MarketingConsent({ establishmentId, marketing, dunningPaused }) {
   const [m, setM] = useState(marketing || {});
+  const [paused, setPaused] = useState(!!dunningPaused);
   const [busy, setBusy] = useState(false);
 
   const toggle = async (channel) => {
@@ -25,9 +26,18 @@ export default function MarketingConsent({ establishmentId, marketing }) {
     finally { setBusy(false); }
   };
 
+  const togglePause = async () => {
+    setBusy(true);
+    try {
+      await api.put(`/dunning/pause/${establishmentId}`, { paused: !paused });
+      setPaused(!paused); toast.success(!paused ? "Relances d'impayés suspendues" : "Relances d'impayés reprises");
+    } catch (e) { toast.error(e?.response?.data?.detail || "Mise à jour impossible"); }
+    finally { setBusy(false); }
+  };
+
   return (
     <div data-testid="marketing-consent">
-      <p className="overline mb-2">Campagnes commerciales</p>
+      <p className="overline mb-2">Communications client</p>
       <div className="flex flex-wrap gap-4 text-sm">
         {["email", "sms"].map(ch => (
           <label key={ch} className="inline-flex items-center gap-2 min-h-[44px]">
@@ -39,6 +49,10 @@ export default function MarketingConsent({ establishmentId, marketing }) {
         ))}
       </div>
       {m.source ? <p className="text-xs text-stone-400">Origine : {m.source}</p> : null}
+      <label className="inline-flex items-center gap-2 text-sm min-h-[44px] mt-2">
+        <input type="checkbox" disabled={busy} checked={paused} onChange={togglePause} data-testid="dunning-pause" />
+        Suspendre les relances d'impayés (litige, accord de paiement…)
+      </label>
     </div>
   );
 }

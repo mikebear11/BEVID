@@ -6811,6 +6811,10 @@ async def _process_reminders():
             continue
         if age not in (15, 30):
             continue
+        # Les organisations passées au scénario sur échéance n'utilisent plus l'ancien mécanisme.
+        if o.get("org_id") and await db_raw.org_settings.find_one(
+                {"id": "dunning", "org_id": o["org_id"], "value.enabled": True}, {"_id": 0, "id": 1}):
+            continue
         # find agent's settings
         s = await db.settings.find_one({"user_id": o["agent_id"]}, {"_id": 0})
         if not s or not s.get("reminders_enabled"):
@@ -14553,6 +14557,53 @@ _public_api_router = _build_public_api_router(_SUITE_DEPS)
 api_router.include_router(_public_api_router)
 
 
+async def _order_checkout_url(order: dict, origin: str) -> Optional[str]:
+    """Session Stripe pour le reste dû d'une commande (réutilisée si elle a moins de 23 h)."""
+    if not _stripe_key:
+        return None
+    from datetime import timedelta as _td
+    cached_at = order.get("payment_checkout_created_at") or ""
+    if order.get("payment_checkout_url") and cached_at > (datetime.now(timezone.utc) - _td(hours=23)).isoformat():
+        return order["payment_checkout_url"]
+    total = float(order.get("total") or 0)
+    if order.get("payment_status") == "partial":
+        total -= float(order.get("paid_amount") or 0)
+    cents = int(round(total * 100))
+    if cents < 50:
+        return None
+    try:
+        session = await asyncio.to_thread(lambda: stripe.checkout.Session.create(
+            line_items=[{"price_data": {"currency": "eur", "unit_amount": cents,
+                                        "product_data": {"name": f"Commande #{order['id'][:8]} · {order.get('client_name') or ''}"}},
+                         "quantity": 1}],
+            mode="payment",
+            success_url=f"{origin}/payment/success?session_id={{CHECKOUT_SESSION_ID}}",
+            cancel_url=f"{origin}/payment/cancel",
+            metadata={"order_id": order["id"], "client_id": order.get("client_id") or "", "org_id": order.get("org_id") or "",
+                      "kind": "order_dunning"},
+            payment_method_types=["card"],
+        ))
+    except Exception:  # noqa: BLE001
+        logging.getLogger("bevid.dunning").exception("stripe checkout order %s", order.get("id"))
+        return None
+    await db_raw.payment_transactions.insert_one({
+        "session_id": session.id, "order_id": order["id"], "client_id": order.get("client_id"),
+        "org_id": order.get("org_id"), "amount": round(cents / 100, 2), "currency": "eur",
+        "status": "initiated", "payment_status": "pending", "created_at": now_iso(), "updated_at": now_iso(),
+    })
+    await db_raw.orders.update_one({"id": order["id"], "org_id": order.get("org_id")}, {"$set": {
+        "payment_session_id": session.id, "payment_checkout_url": session.url,
+        "payment_checkout_created_at": now_iso()}})
+    return session.url
+
+
+from routes.dunning import build_router as _build_dunning_router
+_SUITE_DEPS.order_checkout = _order_checkout_url
+_SUITE_DEPS.pay_enabled = lambda: bool(_stripe_key)
+_dunning_router = _build_dunning_router(_SUITE_DEPS)
+api_router.include_router(_dunning_router)
+
+
 def _fire_event(org_id: Optional[str], event: str, data: dict) -> None:
     """Publie un événement webhook sans jamais bloquer ni faire échouer l'appelant."""
     if not org_id:
@@ -14583,6 +14634,8 @@ async def _suite_indexes():
         ("webhook_endpoints", [("org_id", 1), ("active", 1), ("events", 1)], {}),
         ("webhook_deliveries", [("webhook_id", 1), ("created_at", -1)], {}),
         ("establishments", [("org_id", 1), ("marketing.email_opt_in", 1)], {"sparse": True}),
+        ("dunning_log", [("org_id", 1), ("created_at", -1)], {}),
+        ("dunning_log", [("order_id", 1), ("created_at", -1)], {}),
     ]
     for coll, keys, opts in specs:
         try:

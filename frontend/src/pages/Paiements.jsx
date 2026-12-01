@@ -7,6 +7,7 @@ import { LineChart, Line, XAxis, YAxis, Tooltip, CartesianGrid, ResponsiveContai
 import PuceEtat from "@/components/system/PuceEtat";
 import AgedBalance from "@/components/AgedBalance";
 import InstallmentsDue from "@/components/InstallmentsDue";
+import DunningPanel from "@/components/DunningPanel";
 import { t } from "@/lib/i18n";
 import { usePageMeta } from "@/lib/pageMeta";
 
@@ -135,6 +136,8 @@ export default function Paiements() {
       <AgedBalance />
 
       <InstallmentsDue />
+
+      <DunningPanel />
 
       <div className="bg-white rounded-2xl border border-stone-200 overflow-hidden">
         <div className="p-5 border-b border-stone-100">

@@ -66,7 +66,7 @@ SCOPED_COLLECTIONS = {
     # Suite commerciale (factures récurrentes, champs personnalisés, promotions,
     # campagnes, API publique)
     "recurring_invoices", "custom_field_defs", "promotions", "campaigns",
-    "campaign_messages", "api_keys", "webhook_endpoints", "webhook_deliveries",
+    "campaign_messages", "api_keys", "webhook_endpoints", "webhook_deliveries", "dunning_log",
 }
 
 

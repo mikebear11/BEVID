@@ -126,7 +126,7 @@ export default function Etablissement360() {
       </div>
 
       <div className="card-crm p-4 mt-3">
-        <MarketingConsent key={id} establishmentId={id} marketing={e.marketing} />
+        <MarketingConsent key={id} establishmentId={id} marketing={e.marketing} dunningPaused={e.dunning_paused} />
       </div>
 
       {e.top_products?.length > 0 && (
