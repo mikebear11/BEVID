@@ -2427,26 +2427,9 @@ async def emit_document(did: str, user=Depends(get_current_user)):
                 {k: fresh.get(k) for k in ("id", "doc_type", "number", "client_id", "total_ht", "total_ttc",
                                            "emitted_at", "due_date")})
 
-    # Étape 6 — Push Pennylane pour les factures et avoirs
+    # Étape 6 — Transmission Pennylane (factures et avoirs). Ne bloque jamais l'émission.
     if fresh["doc_type"] in ("facture", "avoir"):
-        try:
-            pennylane_result = await _push_to_pennylane(fresh, legal)
-            await db.business_documents.update_one(
-                {"id": did},
-                {"$set": {
-                    "pennylane_status": pennylane_result["status"],
-                    "pennylane_id": pennylane_result.get("pennylane_id"),
-                    "pennylane_error": pennylane_result.get("error"),
-                    "pennylane_synced_at": now_iso(),
-                }},
-            )
-        except Exception as e:
-            logger.warning("Pennylane push exception: %s", e)
-            await db.business_documents.update_one(
-                {"id": did},
-                {"$set": {"pennylane_status": "erreur", "pennylane_error": str(e)}},
-            )
-        fresh = await db.business_documents.find_one({"id": did}, {"_id": 0})
+        fresh = await _push_to_pennylane(fresh)
 
     return fresh
 
@@ -2507,82 +2490,17 @@ async def render_document_pdf(did: str, user=Depends(get_current_user)):
 
 
 # ---------- Pennylane — transmission Factur-X (étape 6) ----------
-# BEVID détient la numérotation. Pennylane transmet et archive uniquement.
-# Idempotence par numéro : un rejeu ne recrée jamais de doublon.
+# BEVID détient la numérotation et le PDF ; Pennylane importe, archive et
+# convertit en e-facture. Logique dans routes/einvoicing.py (jeton par organisation).
 
-_PENNYLANE_BASE_URL = "https://app.pennylane.com/api/external/v1"
-
-
-async def _push_to_pennylane(doc: dict, legal: dict) -> dict:
-    """Pousse une facture ou un avoir vers Pennylane.
-
-    Retourne `{status, pennylane_id?, error?}`. Statuts possibles :
-      - `non_configure` : clé API absente, mode simulation.
-      - `transmise` : POST réussi côté Pennylane.
-      - `erreur` : timeout ou erreur HTTP, à réessayer via file de reprise.
-
-    Une panne Pennylane ne doit JAMAIS empêcher d'émettre la facture.
-    """
-    api_key = os.environ.get("PENNYLANE_API_KEY", "").strip()
-    if not api_key:
-        return {"status": "non_configure",
-                "error": "PENNYLANE_API_KEY non renseignée — mode simulation"}
-
-    client_snap = doc.get("client_snapshot") or {}
-    # Payload minimal Pennylane (documentation officielle "customer_invoices"
-    # v1). On envoie le numéro BEVID en `label` — Pennylane ne doit PAS
-    # renuméroter. Vérifier ce point avec Pennylane si besoin.
-    payload = {
-        "customer": {
-            "name": client_snap.get("name") or "",
-            "siret": client_snap.get("siret") or "",
-            "email": client_snap.get("invoice_email") or "",
-            "address": {
-                "street": client_snap.get("address") or "",
-                "postal_code": client_snap.get("postal_code") or "",
-                "city": client_snap.get("city") or "",
-                "country_alpha2": "FR",
-            },
-        },
-        "invoice": {
-            "label": doc.get("number"),
-            "date": (doc.get("emitted_at") or "")[:10] or None,
-            "deadline": doc.get("due_date"),
-            "currency": "EUR",
-            "invoice_lines": [
-                {
-                    "label": line.get("designation") or line.get("product_name") or "",
-                    "quantity": line.get("quantity"),
-                    "unit": line.get("unit") or "unit",
-                    "unit_price": line.get("unit_price"),
-                    "vat_rate": line.get("tva_rate", 20.0),
-                }
-                for line in (doc.get("lines") or [])
-            ],
-        },
-        "is_credit_note": doc["doc_type"] == "avoir",
-    }
+async def _push_to_pennylane(doc: dict) -> dict:
+    """Envoie une facture ou un avoir émis à Pennylane et renvoie le document à jour.
+    Ne lève jamais : une panne Pennylane ne doit pas empêcher d'émettre."""
     try:
-        import httpx as _httpx
-        async with _httpx.AsyncClient(timeout=15.0) as c:
-            r = await c.post(
-                f"{_PENNYLANE_BASE_URL}/customer_invoices",
-                json=payload,
-                headers={"Authorization": f"Bearer {api_key}",
-                         "Content-Type": "application/json"},
-            )
-            if r.status_code in (200, 201):
-                data = r.json() or {}
-                return {
-                    "status": "transmise",
-                    "pennylane_id": data.get("id") or data.get("uuid"),
-                }
-            return {
-                "status": "erreur",
-                "error": f"HTTP {r.status_code} — {r.text[:300]}",
-            }
-    except Exception as e:
-        return {"status": "erreur", "error": str(e)}
+        return await _einvoicing_router.push(doc)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("Pennylane push exception: %s", e)
+        return await db.business_documents.find_one({"id": doc["id"]}, {"_id": 0}) or doc
 
 
 # ---------- Génération auto de facture à la livraison (étape 5) ----------
@@ -2654,20 +2572,7 @@ async def _auto_emit_invoice_from_bl(bl: dict, user_id: str, org_id: str) -> Opt
         }},
     )
     fresh = await db.business_documents.find_one({"id": doc["id"]}, {"_id": 0})
-    # Pennylane
-    try:
-        r = await _push_to_pennylane(fresh, legal)
-        await db.business_documents.update_one(
-            {"id": doc["id"]},
-            {"$set": {
-                "pennylane_status": r["status"],
-                "pennylane_id": r.get("pennylane_id"),
-                "pennylane_error": r.get("error"),
-                "pennylane_synced_at": now_iso(),
-            }},
-        )
-    except Exception as e:
-        logger.warning("Pennylane auto-push exception: %s", e)
+    await _push_to_pennylane(fresh)
     return await db.business_documents.find_one({"id": doc["id"]}, {"_id": 0})
 
 
@@ -14616,6 +14521,10 @@ def _fire_event(org_id: Optional[str], event: str, data: dict) -> None:
 
 _SUITE_DEPS.fire_event = _fire_event
 
+from routes.einvoicing import build_router as _build_einvoicing_router
+_einvoicing_router = _build_einvoicing_router(_SUITE_DEPS)
+api_router.include_router(_einvoicing_router)
+
 
 @app.on_event("startup")
 async def _suite_indexes():
@@ -14636,6 +14545,8 @@ async def _suite_indexes():
         ("establishments", [("org_id", 1), ("marketing.email_opt_in", 1)], {"sparse": True}),
         ("dunning_log", [("org_id", 1), ("created_at", -1)], {}),
         ("dunning_log", [("order_id", 1), ("created_at", -1)], {}),
+        ("pennylane_log", [("org_id", 1), ("created_at", -1)], {}),
+        ("business_documents", [("org_id", 1), ("pennylane_status", 1), ("pennylane_next_retry_at", 1)], {}),
     ]
     for coll, keys, opts in specs:
         try:

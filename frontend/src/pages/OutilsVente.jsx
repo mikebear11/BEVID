@@ -1,8 +1,9 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { api } from "@/lib/api";
 import { toast } from "sonner";
-import { Repeat, Tag, Megaphone, ListPlus, KeyRound, Loader2, Play, Trash2, Plus, Copy, Send } from "lucide-react";
+import { Repeat, Tag, Megaphone, ListPlus, KeyRound, FileCheck2, Loader2, Play, Trash2, Plus, Copy, Send } from "lucide-react";
 import { usePageMeta } from "@/lib/pageMeta";
+import EInvoicingPanel from "@/components/EInvoicingPanel";
 
 const errMsg = (e, fb) => {
   const d = e?.response?.data?.detail;
@@ -22,6 +23,7 @@ const TABS = [
   { k: "campaigns", label: "Campagnes", icon: Megaphone },
   { k: "fields", label: "Champs personnalisés", icon: ListPlus },
   { k: "api", label: "API et webhooks", icon: KeyRound },
+  { k: "einvoicing", label: "Facture électronique", icon: FileCheck2 },
 ];
 
 export default function OutilsVente() {
@@ -50,6 +52,7 @@ export default function OutilsVente() {
       {tab === "campaigns" && <CampaignsTab />}
       {tab === "fields" && <FieldsTab />}
       {tab === "api" && <ApiTab />}
+      {tab === "einvoicing" && <EInvoicingPanel />}
     </div>
   );
 }
