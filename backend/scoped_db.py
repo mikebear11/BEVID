@@ -63,6 +63,10 @@ SCOPED_COLLECTIONS = {
     "automation_rules_v2",     # Lot recentrage §6 — règles activables (8 scénarios)
     "automation_exclusions",   # Lot recentrage §6 — clients exclus définitifs
     "automation_traces",       # Lot recentrage §6 — trace envois/tâches créées
+    # Suite commerciale (factures récurrentes, champs personnalisés, promotions,
+    # campagnes, API publique)
+    "recurring_invoices", "custom_field_defs", "promotions", "campaigns",
+    "campaign_messages", "api_keys", "webhook_endpoints", "webhook_deliveries", "dunning_log",
 }
 
 

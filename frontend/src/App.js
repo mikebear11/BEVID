@@ -100,6 +100,9 @@ const PwaDiagnostics = lazy(() => import("@/pages/PwaDiagnostics"));
 const PaymentSuccess = lazy(() => import("@/pages/PaymentSuccess"));
 const PaymentCancel = lazy(() => import("@/pages/PaymentCancel"));
 const PublicPay = lazy(() => import("@/pages/PublicPay"));
+const PublicDocument = lazy(() => import("@/pages/PublicDocument"));
+const Unsubscribe = lazy(() => import("@/pages/Unsubscribe"));
+const OutilsVente = lazy(() => import("@/pages/OutilsVente"));
 const LegalMentions = lazy(() => import("@/pages/LegalMentions"));
 const LegalCGV = lazy(() => import("@/pages/LegalCGV"));
 const LegalCGU = lazy(() => import("@/pages/LegalCGU"));
@@ -139,6 +142,8 @@ function App() {
                         <Route path="/forgot-password" element={<ForgotPassword />} />
                         <Route path="/reset-password/:token" element={<ResetPassword />} />
                         <Route path="/sign/:token" element={<PublicSignature />} />
+                        <Route path="/d/:token" element={<PublicDocument />} />
+                        <Route path="/unsubscribe/:token" element={<Unsubscribe />} />
                         <Route path="/pricing" element={<NoBillingOnIOS><Pricing /></NoBillingOnIOS>} />
                         <Route path="/tarifs" element={<NoBillingOnIOS><Pricing /></NoBillingOnIOS>} />
                         <Route path="/plans" element={<NoBillingOnIOS><Pricing /></NoBillingOnIOS>} />
@@ -148,6 +153,7 @@ function App() {
                         <Route path="/admin/orgs" element={<Protected><AdminOrgs /></Protected>} />
                         <Route path="/admin/couts" element={<Protected><Couts /></Protected>} />
                         <Route path="/paiements" element={<Protected><Paiements /></Protected>} />
+                        <Route path="/outils-vente" element={<Protected><OutilsVente /></Protected>} />
                         <Route path="/confidentialite" element={<Protected><Confidentialite /></Protected>} />
                         <Route path="/" element={<Protected><HomeRoute /></Protected>} />
                         <Route path="/dashboard" element={<Protected><Dashboard /></Protected>} />

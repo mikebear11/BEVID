@@ -24,6 +24,7 @@ export const dict = {
     sources: "Sources", permissions: "Permissions",
     stock: "Stock", containers: "Contenants", scan: "Scanner", drm: "DRM",
     documents: "Documents commerciaux", pack_legal: "Pack légal (CGV, RIB…)",
+    sales_tools: "Outils de vente",
     // sections navigation desktop
     section_field: "Terrain", section_sales: "Clients et ventes",
     section_today: "Aujourd'hui",
@@ -354,6 +355,7 @@ export const dict = {
     sources: "Sources", permissions: "Permissions",
     stock: "Stock", containers: "Containers", scan: "Scan", drm: "DRM",
     documents: "Business documents", pack_legal: "Legal pack (T&Cs, IBAN…)",
+    sales_tools: "Sales tools",
     section_field: "Field", section_sales: "Customers & sales",
     section_today: "Today",
     section_logistics: "Logistics", section_finance: "Money",

@@ -8,7 +8,7 @@ import os, logging, uuid, jwt, bcrypt, io, csv, base64, asyncio
 from pathlib import Path
 from pydantic import BaseModel, Field, EmailStr, ConfigDict
 from typing import List, Optional, Literal, Dict
-from datetime import datetime, timezone, timedelta
+from datetime import date, datetime, timezone, timedelta
 import hashlib, secrets
 from emergentintegrations.llm.chat import LlmChat, UserMessage
 import httpx, stripe, re, ipaddress
@@ -2069,6 +2069,7 @@ class BusinessDocumentLine(BaseModel):
     discount_pct: float = 0.0
     tva_rate: float = 20.0
     is_deposit: bool = False                    # consigne (fût) — ligne séparée
+    is_service: bool = False                    # prestation (location, maintenance) — sans lot
 
     @property
     def line_total_ht(self) -> float:
@@ -2188,7 +2189,7 @@ def _validate_document_before_emit(doc: dict, legal: dict) -> list[str]:
 
     if doc_type in ("bon_livraison", "facture"):
         for i, line in enumerate(lines, start=1):
-            if not line.get("is_deposit") and not (line.get("lot_number") or "").strip():
+            if not line.get("is_deposit") and not line.get("is_service") and not (line.get("lot_number") or "").strip():
                 problems.append(f"Ligne {i} : numéro de lot obligatoire (règlement CE 178/2002)")
 
     if doc_type == "bon_livraison":
@@ -2316,7 +2317,8 @@ async def list_documents(
     if status: q["status"] = status
     if user["role"] != "manager":
         q["owner_id"] = user["id"]
-    docs = await db.business_documents.find(q, {"_id": 0}).sort("created_at", -1).to_list(min(limit, 500))
+    # Le journal de consultations peut être long : on ne le renvoie pas dans la liste.
+    docs = await db.business_documents.find(q, {"_id": 0, "view_events": 0}).sort("created_at", -1).to_list(min(limit, 500))
     return docs
 
 
@@ -2399,6 +2401,10 @@ async def emit_document(did: str, user=Depends(get_current_user)):
     if doc["doc_type"] in ("facture", "proforma", "avoir"):
         terms = legal.get("default_payment_terms_days") or 30
         due_date = (datetime.now(timezone.utc) + timedelta(days=terms)).date().isoformat()
+        # Échéancier : l'échéance du document est celle de la dernière échéance.
+        schedule = doc.get("payment_schedule") or []
+        if schedule:
+            due_date = max(str(i.get("due_date"))[:10] for i in schedule)
 
     updates = {
         "number": allocated["number"],
@@ -2417,39 +2423,20 @@ async def emit_document(did: str, user=Depends(get_current_user)):
                     {"id": did, "doc_type": doc["doc_type"], "number": allocated["number"]})
 
     fresh = await db.business_documents.find_one({"id": did}, {"_id": 0})
+    _fire_event(user.get("org_id"), "document.emitted",
+                {k: fresh.get(k) for k in ("id", "doc_type", "number", "client_id", "total_ht", "total_ttc",
+                                           "emitted_at", "due_date")})
 
-    # Étape 6 — Push Pennylane pour les factures et avoirs
+    # Étape 6 — Transmission Pennylane (factures et avoirs). Ne bloque jamais l'émission.
     if fresh["doc_type"] in ("facture", "avoir"):
-        try:
-            pennylane_result = await _push_to_pennylane(fresh, legal)
-            await db.business_documents.update_one(
-                {"id": did},
-                {"$set": {
-                    "pennylane_status": pennylane_result["status"],
-                    "pennylane_id": pennylane_result.get("pennylane_id"),
-                    "pennylane_error": pennylane_result.get("error"),
-                    "pennylane_synced_at": now_iso(),
-                }},
-            )
-        except Exception as e:
-            logger.warning("Pennylane push exception: %s", e)
-            await db.business_documents.update_one(
-                {"id": did},
-                {"$set": {"pennylane_status": "erreur", "pennylane_error": str(e)}},
-            )
-        fresh = await db.business_documents.find_one({"id": did}, {"_id": 0})
+        fresh = await _push_to_pennylane(fresh)
 
     return fresh
 
 
-@api_router.get("/documents/{did}/pdf")
-async def render_document_pdf(did: str, user=Depends(get_current_user)):
-    """Génère le PDF du document (brouillon ou émis)."""
-    doc = await db.business_documents.find_one({"id": did}, {"_id": 0})
-    if not doc:
-        raise HTTPException(404, "Document introuvable")
-    legal = await _get_org_legal(user["org_id"])
-
+def _render_document_pdf_bytes(doc: dict, legal: dict) -> bytes:
+    """Rendu PDF d'un document (WeasyPrint). Partagé par la route authentifiée
+    et le lien public de consultation."""
     from jinja2 import Template
     from document_pdf_template import DOCUMENT_HTML
     view = _doc_view(doc, legal)
@@ -2459,6 +2446,15 @@ async def render_document_pdf(did: str, user=Depends(get_current_user)):
     view.setdefault("total_ttc", 0.0)
     view.setdefault("tva_breakdown", [])
     view.setdefault("lines", [])
+    schedule = []
+    for inst in doc.get("payment_schedule") or []:
+        i = dict(inst)
+        try:
+            i["due_date_display"] = date.fromisoformat(str(i.get("due_date"))[:10]).strftime("%d/%m/%Y")
+        except Exception:
+            i["due_date_display"] = i.get("due_date")
+        schedule.append(i)
+    view["payment_schedule"] = schedule
 
     tpl = Template(DOCUMENT_HTML)
     html = tpl.render(
@@ -2467,9 +2463,19 @@ async def render_document_pdf(did: str, user=Depends(get_current_user)):
         recipient=doc.get("client_snapshot") or {},
         delivery_address=doc.get("delivery_address") or "",
     )
+    from weasyprint import HTML
+    return HTML(string=html).write_pdf()
+
+
+@api_router.get("/documents/{did}/pdf")
+async def render_document_pdf(did: str, user=Depends(get_current_user)):
+    """Génère le PDF du document (brouillon ou émis)."""
+    doc = await db.business_documents.find_one({"id": did}, {"_id": 0})
+    if not doc:
+        raise HTTPException(404, "Document introuvable")
+    legal = await _get_org_legal(user["org_id"])
     try:
-        from weasyprint import HTML
-        pdf_bytes = HTML(string=html).write_pdf()
+        pdf_bytes = _render_document_pdf_bytes(doc, legal)
     except Exception as e:
         logger.exception("WeasyPrint render failed")
         raise HTTPException(500, f"Rendu PDF impossible : {e}")
@@ -2484,82 +2490,17 @@ async def render_document_pdf(did: str, user=Depends(get_current_user)):
 
 
 # ---------- Pennylane — transmission Factur-X (étape 6) ----------
-# BEVID détient la numérotation. Pennylane transmet et archive uniquement.
-# Idempotence par numéro : un rejeu ne recrée jamais de doublon.
+# BEVID détient la numérotation et le PDF ; Pennylane importe, archive et
+# convertit en e-facture. Logique dans routes/einvoicing.py (jeton par organisation).
 
-_PENNYLANE_BASE_URL = "https://app.pennylane.com/api/external/v1"
-
-
-async def _push_to_pennylane(doc: dict, legal: dict) -> dict:
-    """Pousse une facture ou un avoir vers Pennylane.
-
-    Retourne `{status, pennylane_id?, error?}`. Statuts possibles :
-      - `non_configure` : clé API absente, mode simulation.
-      - `transmise` : POST réussi côté Pennylane.
-      - `erreur` : timeout ou erreur HTTP, à réessayer via file de reprise.
-
-    Une panne Pennylane ne doit JAMAIS empêcher d'émettre la facture.
-    """
-    api_key = os.environ.get("PENNYLANE_API_KEY", "").strip()
-    if not api_key:
-        return {"status": "non_configure",
-                "error": "PENNYLANE_API_KEY non renseignée — mode simulation"}
-
-    client_snap = doc.get("client_snapshot") or {}
-    # Payload minimal Pennylane (documentation officielle "customer_invoices"
-    # v1). On envoie le numéro BEVID en `label` — Pennylane ne doit PAS
-    # renuméroter. Vérifier ce point avec Pennylane si besoin.
-    payload = {
-        "customer": {
-            "name": client_snap.get("name") or "",
-            "siret": client_snap.get("siret") or "",
-            "email": client_snap.get("invoice_email") or "",
-            "address": {
-                "street": client_snap.get("address") or "",
-                "postal_code": client_snap.get("postal_code") or "",
-                "city": client_snap.get("city") or "",
-                "country_alpha2": "FR",
-            },
-        },
-        "invoice": {
-            "label": doc.get("number"),
-            "date": (doc.get("emitted_at") or "")[:10] or None,
-            "deadline": doc.get("due_date"),
-            "currency": "EUR",
-            "invoice_lines": [
-                {
-                    "label": line.get("designation") or line.get("product_name") or "",
-                    "quantity": line.get("quantity"),
-                    "unit": line.get("unit") or "unit",
-                    "unit_price": line.get("unit_price"),
-                    "vat_rate": line.get("tva_rate", 20.0),
-                }
-                for line in (doc.get("lines") or [])
-            ],
-        },
-        "is_credit_note": doc["doc_type"] == "avoir",
-    }
+async def _push_to_pennylane(doc: dict) -> dict:
+    """Envoie une facture ou un avoir émis à Pennylane et renvoie le document à jour.
+    Ne lève jamais : une panne Pennylane ne doit pas empêcher d'émettre."""
     try:
-        import httpx as _httpx
-        async with _httpx.AsyncClient(timeout=15.0) as c:
-            r = await c.post(
-                f"{_PENNYLANE_BASE_URL}/customer_invoices",
-                json=payload,
-                headers={"Authorization": f"Bearer {api_key}",
-                         "Content-Type": "application/json"},
-            )
-            if r.status_code in (200, 201):
-                data = r.json() or {}
-                return {
-                    "status": "transmise",
-                    "pennylane_id": data.get("id") or data.get("uuid"),
-                }
-            return {
-                "status": "erreur",
-                "error": f"HTTP {r.status_code} — {r.text[:300]}",
-            }
-    except Exception as e:
-        return {"status": "erreur", "error": str(e)}
+        return await _einvoicing_router.push(doc)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("Pennylane push exception: %s", e)
+        return await db.business_documents.find_one({"id": doc["id"]}, {"_id": 0}) or doc
 
 
 # ---------- Génération auto de facture à la livraison (étape 5) ----------
@@ -2631,20 +2572,7 @@ async def _auto_emit_invoice_from_bl(bl: dict, user_id: str, org_id: str) -> Opt
         }},
     )
     fresh = await db.business_documents.find_one({"id": doc["id"]}, {"_id": 0})
-    # Pennylane
-    try:
-        r = await _push_to_pennylane(fresh, legal)
-        await db.business_documents.update_one(
-            {"id": doc["id"]},
-            {"$set": {
-                "pennylane_status": r["status"],
-                "pennylane_id": r.get("pennylane_id"),
-                "pennylane_error": r.get("error"),
-                "pennylane_synced_at": now_iso(),
-            }},
-        )
-    except Exception as e:
-        logger.warning("Pennylane auto-push exception: %s", e)
+    await _push_to_pennylane(fresh)
     return await db.business_documents.find_one({"id": doc["id"]}, {"_id": 0})
 
 
@@ -4360,6 +4288,7 @@ async def create_order(data: dict, user=Depends(get_current_user)):
     # trace conflit pour le manager (server-wins, mais visible)
     for c in conflicts:
         await log_conflict("order", o.id, c["detail"], {"client_id": o.client_id, "client_name": o.client_name, "total": total, "reason_type": c["type"]})
+    _fire_event(user.get("org_id"), "order.created", {k: v for k, v in doc.items() if k != "_id"})
     return {k: v for k, v in doc.items() if k != "_id"}
 
 @api_router.put("/orders/{oid}")
@@ -6787,6 +6716,10 @@ async def _process_reminders():
             continue
         if age not in (15, 30):
             continue
+        # Les organisations passées au scénario sur échéance n'utilisent plus l'ancien mécanisme.
+        if o.get("org_id") and await db_raw.org_settings.find_one(
+                {"id": "dunning", "org_id": o["org_id"], "value.enabled": True}, {"_id": 0, "id": 1}):
+            continue
         # find agent's settings
         s = await db.settings.find_one({"user_id": o["agent_id"]}, {"_id": 0})
         if not s or not s.get("reminders_enabled"):
@@ -7285,6 +7218,8 @@ async def create_establishment(data: dict, user=Depends(get_current_user)):
     doc = e.model_dump()
     doc["credit_status"] = credit_color(doc)
     await db.establishments.insert_one(doc.copy())
+    _fire_event(user.get("org_id"), "establishment.created",
+                {k: doc.get(k) for k in ("id", "name", "type", "siret", "city", "postal_code", "created_at")})
     return doc
 
 
@@ -9805,6 +9740,45 @@ async def bad_payers(limit: int = 20, user=Depends(get_current_user)):
     result.sort(key=lambda x: -x["score"])
     return result[:limit]
 
+@api_router.get("/payments/aged-balance")
+async def aged_balance(format: str = "json", user=Depends(get_current_user)):
+    """Balance âgée : encours restant dû par client et par tranche de retard.
+
+    Le retard se mesure depuis l'échéance (date de commande + délai du client),
+    pas depuis la date de commande. `format=csv` renvoie un fichier CSV.
+    """
+    if user["role"] != "manager":
+        raise HTTPException(403, "Manager only")
+    from analytics.aged_balance import compute_aged_balance, to_csv_rows
+    s = await get_org_settings()
+    default_terms = s.get("default_payment_terms_days", 30)
+    orders = await db.orders.find(
+        {"status": {"$ne": "annule"}, "payment_status": {"$nin": ["paid", "refunded"]}},
+        {"_id": 0, "client_id": 1, "client_name": 1, "total": 1, "paid_amount": 1,
+         "payment_status": 1, "status": 1, "created_at": 1},
+    ).to_list(50000)
+    client_ids = list({o.get("client_id") for o in orders if o.get("client_id")})
+    clients = {}
+    if client_ids:
+        proj = {"_id": 0, "id": 1, "name": 1, "payment_terms_days": 1}
+        for c in await db.clients.find({"id": {"$in": client_ids}}, proj).to_list(len(client_ids)):
+            clients[c["id"]] = c
+        # Les établissements priment sur l'ancienne collection clients.
+        for e in await db.establishments.find({"id": {"$in": client_ids}}, proj).to_list(len(client_ids)):
+            clients[e["id"]] = e
+    balance = compute_aged_balance(orders, clients, default_terms, datetime.now(timezone.utc).date())
+    if format == "csv":
+        import csv
+        import io
+        buf = io.StringIO()
+        csv.writer(buf, delimiter=";").writerows(to_csv_rows(balance))
+        return Response(
+            content="﻿" + buf.getvalue(),
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="balance-agee-{balance["as_of"]}.csv"'},
+        )
+    return balance
+
 @api_router.get("/payments/dso")
 async def dso_evolution(months: int = 12, user=Depends(get_current_user)):
     if user["role"] != "manager":
@@ -10615,6 +10589,8 @@ async def _apply_lettrage(tx_id: str, order_ids: list[str], amount_applied: floa
             await db.orders.update_one({"id": oid}, {"$set": {
                 "payment_status": "paid", "paid_at": now, "paid_via": "bank_reconciliation",
             }})
+            _fire_event(order.get("org_id"), "payment.received",
+                        {"order_id": oid, "amount": order.get("total"), "via": "bank_reconciliation", "paid_at": now})
         else:
             await db.orders.update_one({"id": oid}, {"$set": {
                 "payment_status": "partial", "paid_amount": round(new_applied, 2),
@@ -14441,6 +14417,142 @@ async def delete_my_account(data: dict, user=Depends(get_current_user)):
                                                               "password": hash_password(secrets.token_urlsafe(24)), "deleted_at": now_iso()}})
     await audit_log(user["id"], "account_deleted", {"org_id": org_id})
     return {"ok": True}
+
+
+# === Suite commerciale (inspirée des fonctions publiques de Sellsy) ===
+# Modules dans routes/, dépendances injectées : aucun import de server.py.
+import asyncio
+from types import SimpleNamespace as _NS
+from routes.documents_plus import build_router as _build_documents_plus_router
+
+_SUITE_DEPS = _NS(
+    db=db, db_raw=db_raw, get_current_user=get_current_user, now_iso=now_iso,
+    audit_log=audit_log, send_email=send_email, send_sms=send_sms,
+    queue_notification=_queue_notification, render_pdf=_render_document_pdf_bytes,
+    get_org_legal=_get_org_legal, set_current_org=set_current_org,
+    frontend_url=lambda: os.environ.get("FRONTEND_URL", "").rstrip("/"),
+    client_ip=_client_ip, rl_check=_rl_check, rl_record=_rl_record,
+)
+_documents_plus_router = _build_documents_plus_router(_SUITE_DEPS)
+api_router.include_router(_documents_plus_router)
+
+from routes.recurring import build_router as _build_recurring_router
+_SUITE_DEPS.create_document = create_document
+_SUITE_DEPS.document_create_model = BusinessDocumentCreate
+_SUITE_DEPS.emit_document = emit_document
+_SUITE_DEPS.send_document_email = _documents_plus_router.send_document_email
+_SUITE_DEPS.cron_secret = lambda: WEBHOOK_CRON_SECRET
+_recurring_router = _build_recurring_router(_SUITE_DEPS)
+api_router.include_router(_recurring_router)
+
+from routes.custom_fields import build_router as _build_custom_fields_router
+api_router.include_router(_build_custom_fields_router(_SUITE_DEPS))
+
+from routes.pricing_rules import build_router as _build_pricing_router
+_SUITE_DEPS.compute_totals = _compute_totals
+api_router.include_router(_build_pricing_router(_SUITE_DEPS))
+
+from routes.campaigns import build_router as _build_campaigns_router
+_SUITE_DEPS.signing_secret = lambda: JWT_SECRET
+_campaigns_router = _build_campaigns_router(_SUITE_DEPS)
+api_router.include_router(_campaigns_router)
+
+from routes.public_api import build_router as _build_public_api_router
+_public_api_router = _build_public_api_router(_SUITE_DEPS)
+api_router.include_router(_public_api_router)
+
+
+async def _order_checkout_url(order: dict, origin: str) -> Optional[str]:
+    """Session Stripe pour le reste dû d'une commande (réutilisée si elle a moins de 23 h)."""
+    if not _stripe_key:
+        return None
+    from datetime import timedelta as _td
+    cached_at = order.get("payment_checkout_created_at") or ""
+    if order.get("payment_checkout_url") and cached_at > (datetime.now(timezone.utc) - _td(hours=23)).isoformat():
+        return order["payment_checkout_url"]
+    total = float(order.get("total") or 0)
+    if order.get("payment_status") == "partial":
+        total -= float(order.get("paid_amount") or 0)
+    cents = int(round(total * 100))
+    if cents < 50:
+        return None
+    try:
+        session = await asyncio.to_thread(lambda: stripe.checkout.Session.create(
+            line_items=[{"price_data": {"currency": "eur", "unit_amount": cents,
+                                        "product_data": {"name": f"Commande #{order['id'][:8]} · {order.get('client_name') or ''}"}},
+                         "quantity": 1}],
+            mode="payment",
+            success_url=f"{origin}/payment/success?session_id={{CHECKOUT_SESSION_ID}}",
+            cancel_url=f"{origin}/payment/cancel",
+            metadata={"order_id": order["id"], "client_id": order.get("client_id") or "", "org_id": order.get("org_id") or "",
+                      "kind": "order_dunning"},
+            payment_method_types=["card"],
+        ))
+    except Exception:  # noqa: BLE001
+        logging.getLogger("bevid.dunning").exception("stripe checkout order %s", order.get("id"))
+        return None
+    await db_raw.payment_transactions.insert_one({
+        "session_id": session.id, "order_id": order["id"], "client_id": order.get("client_id"),
+        "org_id": order.get("org_id"), "amount": round(cents / 100, 2), "currency": "eur",
+        "status": "initiated", "payment_status": "pending", "created_at": now_iso(), "updated_at": now_iso(),
+    })
+    await db_raw.orders.update_one({"id": order["id"], "org_id": order.get("org_id")}, {"$set": {
+        "payment_session_id": session.id, "payment_checkout_url": session.url,
+        "payment_checkout_created_at": now_iso()}})
+    return session.url
+
+
+from routes.dunning import build_router as _build_dunning_router
+_SUITE_DEPS.order_checkout = _order_checkout_url
+_SUITE_DEPS.pay_enabled = lambda: bool(_stripe_key)
+_dunning_router = _build_dunning_router(_SUITE_DEPS)
+api_router.include_router(_dunning_router)
+
+
+def _fire_event(org_id: Optional[str], event: str, data: dict) -> None:
+    """Publie un événement webhook sans jamais bloquer ni faire échouer l'appelant."""
+    if not org_id:
+        return
+    try:
+        asyncio.get_running_loop().create_task(_public_api_router.emit_event(org_id, event, data))
+    except RuntimeError:
+        pass
+
+
+_SUITE_DEPS.fire_event = _fire_event
+
+from routes.einvoicing import build_router as _build_einvoicing_router
+_einvoicing_router = _build_einvoicing_router(_SUITE_DEPS)
+api_router.include_router(_einvoicing_router)
+
+
+@app.on_event("startup")
+async def _suite_indexes():
+    """Index des collections de la suite commerciale (idempotent)."""
+    specs = [
+        ("business_documents", [("share_token", 1)], {"sparse": True}),
+        ("business_documents", [("org_id", 1), ("payment_schedule.due_date", 1)], {}),
+        ("orders", [("org_id", 1), ("payment_status", 1), ("created_at", 1)], {}),
+        ("recurring_invoices", [("active", 1), ("next_run_date", 1)], {}),
+        ("custom_field_defs", [("org_id", 1), ("entity", 1), ("key", 1)], {"unique": True}),
+        ("promotions", [("org_id", 1), ("active", 1)], {}),
+        ("campaigns", [("status", 1), ("scheduled_at", 1)], {}),
+        ("campaign_messages", [("campaign_id", 1), ("establishment_id", 1)], {"unique": True}),
+        ("campaign_messages", [("id", 1)], {}),
+        ("api_keys", [("hash", 1)], {"unique": True}),
+        ("webhook_endpoints", [("org_id", 1), ("active", 1), ("events", 1)], {}),
+        ("webhook_deliveries", [("webhook_id", 1), ("created_at", -1)], {}),
+        ("establishments", [("org_id", 1), ("marketing.email_opt_in", 1)], {"sparse": True}),
+        ("dunning_log", [("org_id", 1), ("created_at", -1)], {}),
+        ("dunning_log", [("order_id", 1), ("created_at", -1)], {}),
+        ("pennylane_log", [("org_id", 1), ("created_at", -1)], {}),
+        ("business_documents", [("org_id", 1), ("pennylane_status", 1), ("pennylane_next_retry_at", 1)], {}),
+    ]
+    for coll, keys, opts in specs:
+        try:
+            await db_raw[coll].create_index(keys, **opts)
+        except Exception as e:  # noqa: BLE001 — un index existant différent ne bloque pas le démarrage
+            logger.warning("[suite] index %s %s : %s", coll, keys, e)
 
 
 # N6 — Sentry côté serveur : activé uniquement si SENTRY_DSN est défini, jamais de PII

@@ -22,6 +22,8 @@ Allow: /legal/politique-confidentialite
 # Zones porteuses de jetons à usage unique — jamais indexer
 Disallow: /activate/
 Disallow: /sign/
+Disallow: /d/
+Disallow: /unsubscribe/
 Disallow: /reset-password/
 
 # API et routes authentifiées — pas de valeur d'indexation
