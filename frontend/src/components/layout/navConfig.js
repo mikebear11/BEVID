@@ -1,7 +1,7 @@
 import {
   LayoutDashboard, Users, Wine, ShoppingCart, Route as RouteIcon, BarChart3, UserCog,
   ClipboardCheck, Target, Plug, Settings as SettingsIcon, Banknote, ShieldCheck, Coins,
-  Warehouse, QrCode, FileText, Landmark, Compass, Truck, Smartphone, Wallet, Rocket, Building2,
+  Warehouse, QrCode, FileText, Landmark, Compass, Truck, Smartphone, Wallet, Rocket, Building2, Repeat,
 } from "lucide-react";
 
 /**
@@ -49,6 +49,7 @@ export const SECTIONS = [
   { key: "section_documents", icon: FileText, entries: [
     { to: "/documents",  key: "documents",  feature: null, icon: FileText },
     { to: "/pack-legal", key: "pack_legal", feature: "manager_only", icon: ShieldCheck },
+    { to: "/outils-vente", key: "sales_tools", feature: "manager_only", icon: Repeat },
   ]},
   { key: "section_pilotage", icon: BarChart3, entries: [
     { to: "/reports", key: "reports", feature: "page:reports", icon: BarChart3 },
