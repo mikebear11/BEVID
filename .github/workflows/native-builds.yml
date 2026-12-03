@@ -1,41 +1,80 @@
-name: BEVID — builds natifs (Android x86_64 / iOS macOS)
+name: BEVID — builds natifs (Android / iOS + Mac)
 
+# Déclenchement :
+#  - à la main (onglet Actions → « Run workflow ») avec un numéro de version ;
+#  - sur un tag v* (ex. v1.0.0) ;
+#  - sur une pull request qui touche l'appli native : build de contrôle, sans signature.
 on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Version (ex. 1.0.0)"
+        description: "Version affichée dans les stores (ex. 1.0.0)"
         required: true
         default: "1.0.0"
   push:
     tags: ["v*"]
+  pull_request:
+    paths:
+      - "frontend/android/**"
+      - "frontend/ios/**"
+      - "frontend/package.json"
+      - "frontend/capacitor.config.json"
+      - "frontend/src/lib/native*.js"
+      - ".github/workflows/native-builds.yml"
 
 env:
   REACT_APP_BACKEND_URL: https://www.bevid-crm.com
-  NODE_VERSION: "22"
+  NODE_VERSION: "22"          # Capacitor 8 exige Node 22+
+  # Version lisible (1.0.0) et numéro de build unique et croissant (exigé par les deux stores).
+  APP_VERSION: ${{ inputs.version || (startsWith(github.ref, 'refs/tags/v') && github.ref_name) || '0.0.0' }}
+  BUILD_NUMBER: ${{ github.run_number }}
 
 jobs:
   android:
-    name: Android APK debug + AAB release
-    runs-on: ubuntu-latest   # x86_64 : contourne le blocage AAPT2 (hôte ARM64) — BLOCAGES § 8
+    name: Android — APK de test + AAB Play Store
+    runs-on: ubuntu-latest   # x86_64 : AAPT2 n'existe pas en ARM64 (memory/BLOCAGES.md § 8)
+    env:
+      HAS_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_B64 != '' }}
+      HAS_FIREBASE: ${{ secrets.GOOGLE_SERVICES_JSON_B64 != '' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
-        with: { node-version: ${{ env.NODE_VERSION }}, cache: yarn, cache-dependency-path: frontend/yarn.lock }
+        with: { node-version: "${{ env.NODE_VERSION }}" }
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: "21" }
       - uses: android-actions/setup-android@v3
-      - name: Build web + sync
+
+      - name: Dépendances JS
+        working-directory: frontend
+        # Pas de yarn.lock dans le dépôt. Le module d'édition visuelle Emergent (devDependency)
+        # n'est utile qu'en preview : on le retire pour le build natif.
+        run: |
+          node -e 'const f="package.json",p=require("./"+f);delete p.devDependencies["@emergentbase/visual-edits"];require("fs").writeFileSync(f,JSON.stringify(p,null,2))'
+          yarn install --non-interactive --network-timeout 600000
+
+      - name: Firebase (push Android, facultatif)
+        if: env.HAS_FIREBASE == 'true'
         working-directory: frontend
         run: |
-          yarn install --frozen-lockfile
-          REACT_APP_VERSION=${{ inputs.version || github.ref_name }} GENERATE_SOURCEMAP=false yarn build
+          echo "${{ secrets.GOOGLE_SERVICES_JSON_B64 }}" | base64 -d > android/app/google-services.json
+          echo "REACT_APP_ANDROID_PUSH=1" >> "$GITHUB_ENV"
+
+      - name: Build web + synchronisation Capacitor
+        working-directory: frontend
+        env:
+          CI: "false"   # CRA transforme les avertissements ESLint en erreurs quand CI=true
+          GENERATE_SOURCEMAP: "false"
+          REACT_APP_VERSION: ${{ env.APP_VERSION }}
+        run: |
+          yarn build
           npx cap sync android
-      - name: APK debug
+
+      - name: APK de test (non signé release)
         working-directory: frontend/android
-        run: ./gradlew assembleDebug --no-daemon
-      - name: Keystore release (secret ANDROID_KEYSTORE_B64 — BLOCAGES § 5)
-        if: ${{ secrets.ANDROID_KEYSTORE_B64 != '' }}
+        run: ./gradlew assembleDebug --no-daemon -PBEVID_VERSION_CODE=$BUILD_NUMBER -PBEVID_VERSION_NAME=$APP_VERSION
+
+      - name: AAB signé pour le Play Store
+        if: env.HAS_KEYSTORE == 'true'
         working-directory: frontend/android
         run: |
           echo "${{ secrets.ANDROID_KEYSTORE_B64 }}" | base64 -d > app/release.keystore
@@ -45,7 +84,8 @@ jobs:
           BEVID_KEY_ALIAS=${{ secrets.ANDROID_KEY_ALIAS }}
           BEVID_KEY_PASSWORD=${{ secrets.ANDROID_KEY_PASSWORD }}
           EOF
-          ./gradlew bundleRelease --no-daemon
+          ./gradlew bundleRelease --no-daemon -PBEVID_VERSION_CODE=$BUILD_NUMBER -PBEVID_VERSION_NAME=$APP_VERSION
+
       - uses: actions/upload-artifact@v4
         with:
           name: bevid-android
@@ -55,31 +95,55 @@ jobs:
           if-no-files-found: warn
 
   ios:
-    name: iOS archive (TestFlight)
-    runs-on: macos-15
+    name: iOS (iPhone, iPad, Mac Apple Silicon)
+    runs-on: macos-26        # Xcode 26 : obligatoire pour envoyer sur App Store Connect depuis le 28/04/2026
+    env:
+      HAS_ASC_KEY: ${{ secrets.ASC_KEY_P8_B64 != '' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
-        with: { node-version: ${{ env.NODE_VERSION }}, cache: yarn, cache-dependency-path: frontend/yarn.lock }
-      - name: Build web + sync
+        with: { node-version: "${{ env.NODE_VERSION }}" }
+      - run: xcodebuild -version
+
+      - name: Dépendances JS
         working-directory: frontend
         run: |
-          yarn install --frozen-lockfile
-          REACT_APP_VERSION=${{ inputs.version || github.ref_name }} GENERATE_SOURCEMAP=false yarn build
+          node -e 'const f="package.json",p=require("./"+f);delete p.devDependencies["@emergentbase/visual-edits"];require("fs").writeFileSync(f,JSON.stringify(p,null,2))'
+          yarn install --non-interactive --network-timeout 600000
+
+      - name: Build web + synchronisation Capacitor
+        working-directory: frontend
+        env:
+          CI: "false"
+          GENERATE_SOURCEMAP: "false"
+          REACT_APP_VERSION: ${{ env.APP_VERSION }}
+        run: |
+          yarn build
           npx cap sync ios
-      - name: Certificats & profil (secrets IOS_* — BLOCAGES § 5)
-        if: ${{ secrets.IOS_P12_B64 != '' }}
-        uses: apple-actions/import-codesign-certs@v3
-        with: { p12-filepath: "", p12-file-base64: ${{ secrets.IOS_P12_B64 }}, p12-password: ${{ secrets.IOS_P12_PASSWORD }} }
-      - name: Archive (sans signature si secrets absents)
+
+      - name: Build de contrôle sans signature
+        if: env.HAS_ASC_KEY != 'true'
         working-directory: frontend/ios/App
         run: |
-          pod install
-          if [ -z "${{ secrets.IOS_P12_B64 }}" ]; then
-            xcodebuild -workspace App.xcworkspace -scheme App -configuration Release -sdk iphoneos CODE_SIGNING_ALLOWED=NO build
-          else
-            xcodebuild -workspace App.xcworkspace -scheme App -configuration Release -archivePath build/App.xcarchive archive DEVELOPMENT_TEAM=${{ secrets.APPLE_TEAM_ID }}
-            xcodebuild -exportArchive -archivePath build/App.xcarchive -exportPath build/ipa -exportOptionsPlist ../../../.github/exportOptions.plist
-          fi
+          xcodebuild -workspace App.xcworkspace -scheme App -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' \
+            CODE_SIGNING_ALLOWED=NO build
+
+      # Signature automatique « dans le cloud » avec une clé API App Store Connect :
+      # pas de certificat .p12 ni de profil à gérer à la main.
+      - name: Archive signée + envoi sur TestFlight
+        if: env.HAS_ASC_KEY == 'true'
+        working-directory: frontend/ios/App
+        run: |
+          echo "${{ secrets.ASC_KEY_P8_B64 }}" | base64 -d > "$RUNNER_TEMP/asc.p8"
+          AUTH="-allowProvisioningUpdates -authenticationKeyPath $RUNNER_TEMP/asc.p8 -authenticationKeyID ${{ secrets.ASC_KEY_ID }} -authenticationKeyIssuerID ${{ secrets.ASC_ISSUER_ID }}"
+          xcodebuild -workspace App.xcworkspace -scheme App -configuration Release \
+            -destination 'generic/platform=iOS' -archivePath build/App.xcarchive archive \
+            DEVELOPMENT_TEAM=${{ secrets.APPLE_TEAM_ID }} CODE_SIGN_STYLE=Automatic \
+            MARKETING_VERSION=$APP_VERSION CURRENT_PROJECT_VERSION=$BUILD_NUMBER $AUTH
+          xcodebuild -exportArchive -archivePath build/App.xcarchive -exportPath build/ipa \
+            -exportOptionsPlist ../../../.github/exportOptions.plist $AUTH
+
       - uses: actions/upload-artifact@v4
+        if: env.HAS_ASC_KEY == 'true'
         with: { name: bevid-ios, path: frontend/ios/App/build/ipa/*.ipa, if-no-files-found: warn }
