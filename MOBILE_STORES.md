@@ -39,7 +39,7 @@ Les Mac Intel ne sont pas couverts (il faudrait une version Mac Catalyst, non é
   https://developer.apple.com/support/upcoming-requirements/
 - Google Play : nouvelles applis et mises à jour en **Android 16 (API 36)** depuis le 31/08/2026 → `targetSdkVersion = 36`.
   https://developer.android.com/google/play/requirements/target-sdk
-- Capacitor 8 : Node 22, Xcode 26, iOS 15 minimum, API 36.
+- Capacitor 8 : Node 22, Xcode 26, iOS 15 minimum (15.5 pour le scan ML Kit), API 36.
   https://capacitorjs.com/docs/updating/8-0
 
 ## Tester sur un Mac (facultatif)
