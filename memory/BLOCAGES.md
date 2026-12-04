@@ -45,8 +45,8 @@ Photos de devanture (`facade_photo`) et de visite (`photo`) stockées en miniatu
 6. **Fiches store** : nom, description, captures 6,7"/6,5"/5,5" (iOS) et téléphone/tablette (Android), politique de confidentialité publique (`/legal/politique-confidentialite` existe), formulaire « Sécurité des données » Play, « App Privacy » Apple, URL de **suppression de compte** (obligatoire Apple 5.1.1(v) et Play) → à exposer côté web (`/profile` → supprimer mon compte).
 Rien de tout cela n'empêche N1–N4 (code) d'avancer.
 
-## 6. Capacitor 7 (Node 20) — note de version
-L'environnement est en Node 20.20 ; Capacitor 8 exige Node ≥ 22. Le projet natif est monté en **Capacitor 7** (plugins @7). La montée en Capacitor 8 se fera lors du passage de l'image de build en Node 22 (aucune incidence fonctionnelle d'ici là).
+## 6. Capacitor 8 (03/12/2026)
+Le projet natif est passé en **Capacitor 8** (Node 22, Xcode 26, iOS 15 min, Android API 36) pour tenir les exigences actuelles des stores. Les builds se font sur GitHub Actions ; voir `MOBILE_STORES.md` à la racine.
 
 ## 7. Identifiant d'application à réserver (définitif une fois publié)
 **`com.bevidcrm.app`** (domaine bevid-crm.com) — posé dans `capacitor.config.json`, `android/app/build.gradle` (`applicationId` + `namespace`) et le projet Xcode (`PRODUCT_BUNDLE_IDENTIFIER`). À réserver tel quel : App ID dans Apple Developer (étape 2 § 5) et nom de package dans Play Console (étape 3 § 5). L'ancien `fr.bevidcrm.app` n'a jamais été publié : aucun impact.
