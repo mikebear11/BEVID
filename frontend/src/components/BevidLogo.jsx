@@ -1,17 +1,19 @@
 import React from "react";
 
 /**
- * Logo BEVID — monogramme SVG inline, s'adapte à currentColor.
- * "B" stylisé avec la boucle en gouttes/houblon (clin d'œil à la boisson).
+ * Logo BEVID : un B dans une capsule de bouteille.
+ * Couleurs fixes (capsule ambre, B aubergine) pour rester lisible sur fond clair comme sombre.
+ * Sources et déclinaisons (icône, favicon, Android) : frontend/public/ et le dossier logo du projet.
  */
 export default function BevidLogo({ size = 32, showWord = false, className = "" }) {
   return (
     <span className={`inline-flex items-center gap-2 ${className}`}>
-      <svg width={size} height={size} viewBox="0 0 40 40" fill="none" xmlns="http://www.w3.org/2000/svg" aria-label="BEVID">
-        <rect x="1" y="1" width="38" height="38" rx="10" fill="currentColor" opacity="0.08" />
-        <path d="M11 8h11a7 7 0 0 1 4.5 12.4A7.5 7.5 0 0 1 22 32H11V8Zm4 4v6h6.5a3 3 0 0 0 0-6H15Zm0 10v6h7a3.5 3.5 0 0 0 0-7H15v1Z" fill="currentColor" />
-        <circle cx="30" cy="12" r="2.5" fill="currentColor" />
-        <circle cx="30" cy="12" r="1" fill="#fff" opacity="0.9" />
+      <svg width={size} height={size} viewBox="0 0 100 100" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="BEVID">
+        <g transform="translate(-19.00 -19.00) scale(1.3799999999999997)">
+          <path d="M50.00 17.00L51.30 15.19L52.66 14.50L53.90 15.38L54.92 17.37L55.79 19.38L56.76 20.36L58.07 19.90L59.73 18.47L61.51 17.12L63.01 16.86L63.93 18.07L64.32 20.27L64.56 22.45L65.20 23.67L66.58 23.61L68.59 22.73L70.69 21.97L72.20 22.17L72.72 23.59L72.45 25.81L72.03 27.97L72.28 29.32L73.62 29.67L75.80 29.42L78.03 29.31L79.41 29.95L79.50 31.46L78.58 33.50L77.55 35.44L77.39 36.81L78.56 37.54L80.72 37.94L82.88 38.49L84.02 39.51L83.65 40.98L82.17 42.66L80.62 44.21L80.06 45.47L80.97 46.51L82.91 47.53L84.81 48.70L85.60 50.00L84.81 51.30L82.91 52.47L80.97 53.49L80.06 54.53L80.62 55.79L82.17 57.34L83.65 59.02L84.02 60.49L82.88 61.51L80.72 62.06L78.56 62.46L77.39 63.19L77.55 64.56L78.58 66.50L79.50 68.54L79.41 70.05L78.03 70.69L75.80 70.58L73.62 70.33L72.28 70.68L72.03 72.03L72.45 74.19L72.72 76.41L72.20 77.83L70.69 78.03L68.59 77.27L66.58 76.39L65.20 76.33L64.56 77.55L64.32 79.73L63.93 81.93L63.01 83.14L61.51 82.88L59.73 81.53L58.07 80.10L56.76 79.64L55.79 80.62L54.92 82.63L53.90 84.62L52.66 85.50L51.30 84.81L50.00 83.00L48.83 81.14L47.73 80.31L46.51 80.97L45.08 82.63L43.52 84.23L42.08 84.71L40.98 83.65L40.27 81.53L39.71 79.41L38.89 78.30L37.54 78.56L35.68 79.73L33.72 80.80L32.20 80.83L31.46 79.50L31.41 77.27L31.50 75.07L31.05 73.77L29.67 73.62L27.55 74.19L25.37 74.63L23.90 74.21L23.59 72.72L24.20 70.58L24.93 68.50L24.88 67.12L23.61 66.58L21.42 66.50L19.20 66.28L17.93 65.45L18.07 63.93L19.28 62.06L20.59 60.29L20.95 58.96L19.90 58.07L17.83 57.34L15.77 56.48L14.80 55.31L15.38 53.90L17.09 52.47L18.86 51.17L19.60 50.00L18.86 48.83L17.09 47.53L15.38 46.10L14.80 44.69L15.77 43.52L17.83 42.66L19.90 41.93L20.95 41.04L20.59 39.71L19.28 37.94L18.07 36.07L17.93 34.55L19.20 33.72L21.42 33.50L23.61 33.42L24.88 32.88L24.93 31.50L24.20 29.42L23.59 27.28L23.90 25.79L25.37 25.37L27.55 25.81L29.67 26.38L31.05 26.23L31.50 24.93L31.41 22.73L31.46 20.50L32.20 19.17L33.72 19.20L35.68 20.27L37.54 21.44L38.89 21.70L39.71 20.59L40.27 18.47L40.98 16.35L42.08 15.29L43.52 15.77L45.08 17.37L46.51 19.03L47.73 19.69L48.83 18.86Z" fill="#F2A93B" />
+          <circle cx="50" cy="50" r="26.5" stroke="#D98A1F" strokeWidth="1.6" />
+          <path d="M42 33V67M42 33H54.5a8 8 0 0 1 0 16H42M42 49H56a9 9 0 0 1 0 18H42" stroke="#4A154B" strokeWidth="7.5" strokeLinecap="round" strokeLinejoin="round" />
+        </g>
       </svg>
       {showWord && <span className="font-display font-display-black tracking-tight text-current">BEVID</span>}
     </span>
