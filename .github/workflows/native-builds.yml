@@ -80,7 +80,11 @@ jobs:
         if: env.HAS_KEYSTORE == 'true'
         working-directory: frontend/android
         run: |
-          echo "${{ secrets.ANDROID_KEYSTORE_B64 }}" | base64 -d > app/release.keystore
+          # Le texte copié depuis Windows peut contenir des retours chariot ou des espaces : on les retire.
+          printf '%s' "${{ secrets.ANDROID_KEYSTORE_B64 }}" | tr -d ' \r\n\t' | base64 -d > app/release.keystore
+          # Contrôle : le fichier s'ouvre avec le mot de passe fourni (rien n'est affiché).
+          keytool -list -keystore app/release.keystore -storepass "${{ secrets.ANDROID_KEYSTORE_PASSWORD }}" -alias "${{ secrets.ANDROID_KEY_ALIAS }}" > /dev/null \
+            || { echo "::error::Keystore illisible : vérifier ANDROID_KEYSTORE_B64, ANDROID_KEYSTORE_PASSWORD et ANDROID_KEY_ALIAS"; exit 1; }
           cat >> gradle.properties <<EOF
           BEVID_STORE_FILE=release.keystore
           BEVID_STORE_PASSWORD=${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
