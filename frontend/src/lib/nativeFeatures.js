@@ -72,6 +72,9 @@ export async function haptic(kind = "success") {
  */
 export async function setupPush(navigate) {
   if (!isNative()) return false;
+  // Android : sans google-services.json (Firebase), register() peut faire planter l'app.
+  // Le push Android n'est donc activé que si le build l'annonce (REACT_APP_ANDROID_PUSH=1).
+  if (platform() === "android" && process.env.REACT_APP_ANDROID_PUSH !== "1") return false;
   try {
     const { PushNotifications } = await import("@capacitor/push-notifications");
     let { receive } = await PushNotifications.checkPermissions();
